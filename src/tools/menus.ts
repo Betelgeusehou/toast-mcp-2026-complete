@@ -6,6 +6,62 @@ import type { Menu, MenuGroup, MenuItem, ModifierGroup } from '../types/index.js
  * Menu Management Tools - comprehensive menu, item, and modifier operations
  */
 
+/**
+ * GET /menus/v2/menus returns a document, not a bare array: the menus live
+ * under `.menus` next to lastUpdated, restaurantTimeZone and the modifier
+ * reference maps. Inside it a menu holds `menuGroups`, and a group holds
+ * `menuItems` plus nested `menuGroups` (sub-groups can go several levels
+ * deep). Every tool that walks menus goes through these helpers so the shape
+ * is handled in one place.
+ */
+interface MenusDocument {
+  restaurantGuid?: string;
+  lastUpdated?: string;
+  restaurantTimeZone?: string;
+  menus: Menu[];
+}
+
+export async function fetchMenus(client: ToastClient, restaurantGuid: string): Promise<Menu[]> {
+  const res = await client.get<MenusDocument | Menu[]>(
+    `/menus/v2/menus`,
+    { restaurantGuid }
+  );
+  const menus = Array.isArray(res) ? res : res?.menus;
+  if (!Array.isArray(menus)) {
+    const shape = res === null || res === undefined ? String(res) : typeof res;
+    throw new Error(`Unexpected /menus/v2/menus response: no menus array (got ${shape})`);
+  }
+  return menus;
+}
+
+/** Direct child groups of a menu or group, whichever spelling the payload uses. */
+export function menuGroupsOf(node: { menuGroups?: MenuGroup[]; groups?: MenuGroup[] }): MenuGroup[] {
+  return node.menuGroups ?? node.groups ?? [];
+}
+
+/** Items directly in a group, whichever spelling the payload uses. */
+export function menuItemsOf(group: MenuGroup): MenuItem[] {
+  return group.menuItems ?? group.items ?? [];
+}
+
+/** Every group in a menu, depth first, including nested sub-groups. */
+export function allGroups(menu: Menu): MenuGroup[] {
+  const out: MenuGroup[] = [];
+  const walk = (groups: MenuGroup[]) => {
+    for (const group of groups) {
+      out.push(group);
+      walk(menuGroupsOf(group));
+    }
+  };
+  walk(menuGroupsOf(menu));
+  return out;
+}
+
+/** Every item across every menu and nested group. */
+export function allItems(menus: Menu[]): MenuItem[] {
+  return menus.flatMap(menu => allGroups(menu).flatMap(menuItemsOf));
+}
+
 export function registerMenusTools(client: ToastClient) {
   return [
     {
@@ -16,10 +72,7 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        const menus = await client.get<Menu[]>(
-          `/menus/v2/menus`,
-          { restaurantGuid: restGuid }
-        );
+        const menus = await fetchMenus(client, restGuid);
         return { menus, count: menus.length };
       },
     },
@@ -33,10 +86,12 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { menuGuid: string; restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        const menu = await client.get<Menu>(
-          `/menus/v2/menus/${args.menuGuid}`,
-          { restaurantGuid: restGuid }
-        );
+        // Menus v2 has no per-menu endpoint (404); pull the document and select.
+        const menus = await fetchMenus(client, restGuid);
+        const menu = menus.find(m => m.guid === args.menuGuid);
+        if (!menu) {
+          throw new Error(`Menu ${args.menuGuid} not found`);
+        }
         return { menu };
       },
     },
@@ -50,10 +105,12 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { itemGuid: string; restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        const item = await client.get<MenuItem>(
-          `/menus/v2/items/${args.itemGuid}`,
-          { restaurantGuid: restGuid }
-        );
+        // Menus v2 has no per-item endpoint (404); pull the document and select.
+        const menus = await fetchMenus(client, restGuid);
+        const item = allItems(menus).find(i => i.guid === args.itemGuid);
+        if (!item) {
+          throw new Error(`Menu item ${args.itemGuid} not found`);
+        }
         return { item };
       },
     },
@@ -67,25 +124,40 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { query: string; restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        const menus = await client.get<Menu[]>(
-          `/menus/v2/menus`,
-          { restaurantGuid: restGuid }
-        );
-
-        const allItems: MenuItem[] = [];
-        menus.forEach(menu => {
-          menu.groups.forEach(group => {
-            allItems.push(...group.items);
-          });
-        });
+        const menus = await fetchMenus(client, restGuid);
 
         const query = args.query.toLowerCase();
-        const matchingItems = allItems.filter(item =>
-          item.name.toLowerCase().includes(query) ||
+        const matches = (item: MenuItem) =>
+          item.name?.toLowerCase().includes(query) ||
           item.sku?.toLowerCase().includes(query) ||
-          item.plu?.toLowerCase().includes(query)
-        );
+          item.plu?.toLowerCase().includes(query);
 
+        // The same item guid shows up under every menu that lists it (a
+        // dine-in and a to-go menu, say), so return each item once and record
+        // where it was found.
+        type Placement = { menuGuid: string; menuName: string; menuGroupGuid: string; menuGroupName: string };
+        const found = new Map<string, MenuItem & { foundIn: Placement[] }>();
+        for (const menu of menus) {
+          for (const group of allGroups(menu)) {
+            for (const item of menuItemsOf(group)) {
+              if (!matches(item)) continue;
+              const placement: Placement = {
+                menuGuid: menu.guid,
+                menuName: menu.name,
+                menuGroupGuid: group.guid,
+                menuGroupName: group.name,
+              };
+              const seen = found.get(item.guid);
+              if (seen) {
+                seen.foundIn.push(placement);
+              } else {
+                found.set(item.guid, { ...item, foundIn: [placement] });
+              }
+            }
+          }
+        }
+
+        const matchingItems = [...found.values()];
         return { items: matchingItems, count: matchingItems.length };
       },
     },
@@ -155,22 +227,19 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { menuGuid?: string; restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        
+        const menus = await fetchMenus(client, restGuid);
+
         if (args.menuGuid) {
-          const menu = await client.get<Menu>(
-            `/menus/v2/menus/${args.menuGuid}`,
-            { restaurantGuid: restGuid }
-          );
-          return { groups: menu.groups, count: menu.groups.length };
+          const menu = menus.find(m => m.guid === args.menuGuid);
+          if (!menu) {
+            throw new Error(`Menu ${args.menuGuid} not found`);
+          }
+          const groups = allGroups(menu);
+          return { groups, count: groups.length };
         }
 
-        const menus = await client.get<Menu[]>(
-          `/menus/v2/menus`,
-          { restaurantGuid: restGuid }
-        );
-
-        const allGroups = menus.flatMap(menu => menu.groups);
-        return { groups: allGroups, count: allGroups.length };
+        const groups = menus.flatMap(allGroups);
+        return { groups, count: groups.length };
       },
     },
 
@@ -183,14 +252,11 @@ export function registerMenusTools(client: ToastClient) {
       }),
       handler: async (args: { groupGuid: string; restaurantGuid?: string }) => {
         const restGuid = args.restaurantGuid || client.getRestaurantGuid();
-        const menus = await client.get<Menu[]>(
-          `/menus/v2/menus`,
-          { restaurantGuid: restGuid }
-        );
+        const menus = await fetchMenus(client, restGuid);
 
         let foundGroup: MenuGroup | undefined;
         for (const menu of menus) {
-          foundGroup = menu.groups.find(g => g.guid === args.groupGuid);
+          foundGroup = allGroups(menu).find(g => g.guid === args.groupGuid);
           if (foundGroup) break;
         }
 
@@ -198,7 +264,8 @@ export function registerMenusTools(client: ToastClient) {
           throw new Error(`Menu group ${args.groupGuid} not found`);
         }
 
-        return { items: foundGroup.items, groupName: foundGroup.name, count: foundGroup.items.length };
+        const items = menuItemsOf(foundGroup);
+        return { items, groupName: foundGroup.name, count: items.length };
       },
     },
 

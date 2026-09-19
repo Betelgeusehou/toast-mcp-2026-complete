@@ -2,6 +2,25 @@
 
 Check your deployed version at `https://<your-domain>/health`.
 
+## 1.2.1 (2026-09-19)
+
+- **Menu tools read the real Menus v2 document.** `GET /menus/v2/menus`
+  returns `{ menus: [...] }` with groups under `menuGroups` (nested) and items
+  under `menuItems`; the tools expected a bare array of `groups`/`items`, so
+  `toast_search_menu_items`, `toast_list_menu_groups` and
+  `toast_get_items_by_category` threw `menus.forEach is not a function` and
+  `toast_list_menus` returned the container with `count: undefined`. All of
+  them now go through one `fetchMenus()` helper that unwraps the document,
+  guards against a missing menus array, and walks nested groups. Both
+  spellings of the group/item keys are accepted.
+- **`toast_get_menu` and `toast_get_menu_item` no longer 404.** Menus v2 has
+  no per-menu or per-item endpoint; they select from the document instead.
+- **`toast_search_menu_items` returns each item once** with a `foundIn` list
+  of the menu and group placements it appears under, since the same item guid
+  sits on every menu that lists it.
+- **Unit tests added** (`npm test`): fake-client tests for the menu tools,
+  with a fixture shaped after a live document.
+
 ## 1.2.0 (2026-09-01)
 
 Every fix below was found by testing against live production restaurants and is
