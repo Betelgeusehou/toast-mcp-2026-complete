@@ -2,6 +2,19 @@
 
 Check your deployed version at `https://<your-domain>/health`.
 
+## 1.2.2 (2026-12-05)
+
+- **Fixed an HTTP-mode heap leak** that aborted the process with
+  `JavaScript heap out of memory` after a few days of steady `/mcp` traffic.
+  Stateless mode builds a server per request (the transport cannot be reused).
+  The constructor also registered a `process` `SIGINT` handler that closed over
+  that instance and was never removed, so every server — its tools, Zod
+  schemas, and Ajv validator, about 0.6MB — stayed reachable after
+  `close()`. Forced GC could not reclaim them; a few thousand calls reached
+  the ~2GB heap limit. Signal handling is now one listener on the long-lived
+  stdio server only, and each HTTP request drops its server and transport when
+  the response finishes.
+
 ## 1.2.1 (2026-09-19)
 
 - **Menu tools read the real Menus v2 document.** `GET /menus/v2/menus`
