@@ -93,22 +93,37 @@ async function main() {
       }).getClient();
 
       const handleMcp = async (req: any, res: any) => {
+        // Stateless: the streamable HTTP transport cannot be reused, and a
+        // Server accepts only one transport, so each request gets its own.
+        // Both must be closed when the response finishes. Leaving them
+        // referenced (including via a process listener) retains ~0.6MB per
+        // call — tools, Zod schemas, and a fresh Ajv instance — until OOM.
+        const server = new ToastMCPServer({
+          clientId: config.clientId!,
+          clientSecret: config.clientSecret!,
+          restaurantGuid: config.restaurantGuid,
+          environment: config.environment,
+          client: sharedClient,
+        });
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+        });
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          // 'close' may not fire until the keep-alive socket ends, which
+          // would retain this server for the life of the connection.
+          try {
+            res.off('close', release);
+          } catch {
+            // Response already destroyed.
+          }
+          void transport.close().catch(() => {});
+          void server.close().catch(() => {});
+        };
+        res.on('close', release);
         try {
-          // Stateless: fresh server + transport per request, shared Toast client.
-          const server = new ToastMCPServer({
-            clientId: config.clientId!,
-            clientSecret: config.clientSecret!,
-            restaurantGuid: config.restaurantGuid,
-            environment: config.environment,
-            client: sharedClient,
-          });
-          const transport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: undefined,
-          });
-          res.on('close', () => {
-            transport.close();
-            server.close();
-          });
           await server.connect(transport);
           await transport.handleRequest(req, res, req.body);
         } catch (error: any) {
@@ -120,6 +135,8 @@ async function main() {
               id: null,
             });
           }
+        } finally {
+          release();
         }
       };
 
@@ -146,7 +163,7 @@ async function main() {
 
       // Health check (no secret required, reveals nothing sensitive)
       app.get('/health', (_req, res) => {
-        res.json({ status: 'ok', service: 'toast-mcp-server', version: '1.2.1' });
+        res.json({ status: 'ok', service: 'toast-mcp-server', version: '1.2.2' });
       });
 
       const port = config.port || 3000;

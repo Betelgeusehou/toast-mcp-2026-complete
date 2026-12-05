@@ -68,7 +68,7 @@ export class ToastMCPServer {
     this.server = new Server(
       {
         name: 'toast-mcp by PrimeCost (Chris Cusack — chriscusack.net)',
-        version: '1.2.1',
+        version: '1.2.2',
       },
       {
         capabilities: {
@@ -94,15 +94,13 @@ export class ToastMCPServer {
     // Set up request handlers
     this.setupHandlers();
 
-    // Error handling
+    // Error handling. Do not register process signal handlers here: HTTP mode
+    // constructs a server per request, and a listener that closes over `this`
+    // would pin every instance (tools, schemas, Ajv) for the life of the process.
+    // Stdio mode registers a single SIGINT handler in run().
     this.server.onerror = (error) => {
       console.error('[MCP Error]', error);
     };
-
-    process.on('SIGINT', async () => {
-      await this.server.close();
-      process.exit(0);
-    });
   }
 
   private registerAllTools() {
@@ -351,6 +349,12 @@ export class ToastMCPServer {
     const transport = new StdioServerTransport();
     await this.server.connect(transport);
     console.error('[Toast MCP] Server running on stdio');
+    // One listener for the single long-lived stdio server. HTTP mode must not
+    // do this — see the constructor.
+    process.once('SIGINT', async () => {
+      await this.server.close();
+      process.exit(0);
+    });
   }
 
   /** Connect this server to an arbitrary MCP transport (e.g. streamable HTTP). */
