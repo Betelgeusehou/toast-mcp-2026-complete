@@ -14,7 +14,7 @@ test('net sales is selections net of discounts, without service charges', () => 
     // $20 check discount is already prorated into the selection prices (40 -> 30, 20 -> 10)
     amount: 55, taxAmount: 4, totalAmount: 59,
     appliedDiscounts: [{ discountAmount: 20 }],
-    appliedServiceCharges: [{ chargeAmount: 15, gratuity: true }],
+    appliedServiceCharges: [{ chargeAmount: 15, gratuity: true }, { chargeAmount: 1.2, gratuity: false }],
     selections: [sel(40, 30), sel(20, 10), sel(5, 5, { voided: true })],
     payments: [{ tipAmount: 6 }],
   })])];
@@ -22,8 +22,9 @@ test('net sales is selections net of discounts, without service charges', () => 
   assert.equal(t.netSales, 40);
   assert.equal(t.grossSales, 60);
   assert.equal(t.discountAmount, 20);
-  assert.equal(t.serviceChargeAmount, 15);
+  assert.equal(t.serviceChargeAmount, 16.2);
   assert.equal(t.gratuityServiceChargeAmount, 15);
+  assert.equal(t.serviceFeeAmount, 1.2);
   assert.equal(t.tipAmount, 6);
   assert.equal(t.checkCount, 1);
 });

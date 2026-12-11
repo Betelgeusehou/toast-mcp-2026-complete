@@ -13,12 +13,14 @@ import type { Order, MenuItemSales } from '../types/index.js';
  * subtracted twice. `check.amount` is not used for sales: it includes service
  * charges (auto-gratuity, fees), which are not sales, and it is already net of
  * check discounts, so subtracting those again undercounted.
- * Service charges are reported on their own lines, never inside net sales.
+ * Service charges are reported on their own lines, never inside net sales: serviceFeeAmount is
+ * the house's share (non-gratuity charges such as a service fee), gratuityServiceChargeAmount
+ * is auto-gratuity paid out to staff.
  */
 export function summarizeSales(orders: Order[]) {
   const t = {
     totalSales: 0, grossSales: 0, netSales: 0, taxAmount: 0, tipAmount: 0,
-    discountAmount: 0, serviceChargeAmount: 0, gratuityServiceChargeAmount: 0,
+    discountAmount: 0, serviceChargeAmount: 0, gratuityServiceChargeAmount: 0, serviceFeeAmount: 0,
     voidAmount: 0, refundAmount: 0, guestCount: 0, checkCount: 0,
   };
   for (const order of orders) {
@@ -57,6 +59,8 @@ export function summarizeSales(orders: Order[]) {
     }
   }
   t.discountAmount = t.grossSales - t.netSales;
+  // Non-gratuity service charges (e.g. a 3% service fee) are the house's income; gratuity goes to staff.
+  t.serviceFeeAmount = t.serviceChargeAmount - t.gratuityServiceChargeAmount;
   return t;
 }
 
