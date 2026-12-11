@@ -1,10 +1,64 @@
-﻿import { z } from 'zod';
+import { z } from 'zod';
 import { ToastClient } from '../clients/toast.js';
 import type { Order, MenuItemSales } from '../types/index.js';
 
 /**
  * Reporting & Analytics Tools
  */
+
+/**
+ * Net sales the way Toast's own Sales Summary reports it: the sum of every
+ * non-voided selection's `price`. Toast prorates check-level discounts onto
+ * selections, and `price` already includes modifiers, so nothing is added or
+ * subtracted twice. `check.amount` is not used for sales: it includes service
+ * charges (auto-gratuity, fees), which are not sales, and it is already net of
+ * check discounts, so subtracting those again undercounted.
+ * Service charges are reported on their own lines, never inside net sales.
+ */
+export function summarizeSales(orders: Order[]) {
+  const t = {
+    totalSales: 0, grossSales: 0, netSales: 0, taxAmount: 0, tipAmount: 0,
+    discountAmount: 0, serviceChargeAmount: 0, gratuityServiceChargeAmount: 0,
+    voidAmount: 0, refundAmount: 0, guestCount: 0, checkCount: 0,
+  };
+  for (const order of orders) {
+    if (order.voided) {
+      t.voidAmount += order.checks.reduce((sum, check) => sum + (check.totalAmount || 0), 0);
+      continue;
+    }
+    t.guestCount += order.numberOfGuests || 0;
+    for (const check of order.checks) {
+      const c = check as any;
+      if (check.voided || c.deleted) {
+        t.voidAmount += check.totalAmount || 0;
+        continue;
+      }
+      t.checkCount += 1;
+      t.taxAmount += check.taxAmount || 0;
+      t.totalSales += check.totalAmount || 0;
+      for (const payment of check.payments || []) {
+        t.tipAmount += payment.tipAmount || 0;
+        if (payment.refund) t.refundAmount += payment.refund.refundAmount || 0;
+      }
+      for (const sc of (check.appliedServiceCharges || []) as any[]) {
+        const amt = sc?.chargeAmount || 0;
+        t.serviceChargeAmount += amt;
+        if (sc?.gratuity) t.gratuityServiceChargeAmount += amt;
+      }
+      for (const selection of check.selections || []) {
+        if (selection.voided) {
+          t.voidAmount += selection.price || 0;
+          continue;
+        }
+        const net = selection.price || 0;
+        t.netSales += net;
+        t.grossSales += selection.preDiscountPrice ?? net;
+      }
+    }
+  }
+  t.discountAmount = t.grossSales - t.netSales;
+  return t;
+}
 
 export function registerReportingTools(client: ToastClient) {
   return [
@@ -26,71 +80,13 @@ export function registerReportingTools(client: ToastClient) {
           }
         );
 
-        let totalSales = 0;
-        let grossSales = 0;
-        let netSales = 0;
-        let taxAmount = 0;
-        let tipAmount = 0;
-        let discountAmount = 0;
-        let voidAmount = 0;
-        let refundAmount = 0;
-        let guestCount = 0;
-        let checkCount = 0;
-
-        orders.forEach(order => {
-          if (order.voided) {
-            voidAmount += order.checks.reduce((sum, check) => sum + (check.totalAmount || 0), 0);
-            return;
-          }
-
-          guestCount += order.numberOfGuests || 0;
-          checkCount += order.checks.length;
-
-          order.checks.forEach(check => {
-            grossSales += check.amount || 0;
-            taxAmount += check.taxAmount || 0;
-            totalSales += check.totalAmount || 0;
-
-            check.payments?.forEach(payment => {
-              tipAmount += payment.tipAmount || 0;
-              if (payment.refund) {
-                refundAmount += payment.refund.refundAmount || 0;
-              }
-            });
-
-            check.appliedDiscounts?.forEach(discount => {
-              discountAmount += discount.discountAmount || 0;
-            });
-            // Item-level comps (loyalty rewards, single-item discounts) live on
-            // the selection. check.amount is already net of them, so count them
-            // into discounts AND back into gross, keeping gross - discounts = net.
-            check.selections?.forEach(selection => {
-              if ((selection as any).voided) return;
-              (selection as any).appliedDiscounts?.forEach((d: any) => {
-                const amt = d?.discountAmount || 0;
-                discountAmount += amt;
-                grossSales += amt;
-              });
-            });
-          });
-        });
-
-        netSales = grossSales - discountAmount;
+        const t = summarizeSales(orders);
 
         return {
           businessDate: args.businessDate,
-          totalSales,
-          grossSales,
-          netSales,
-          taxAmount,
-          tipAmount,
-          discountAmount,
-          voidAmount,
-          refundAmount,
-          guestCount,
-          checkCount,
-          averageCheck: checkCount > 0 ? netSales / checkCount : 0,
-          averageGuestSpend: guestCount > 0 ? netSales / guestCount : 0,
+          ...t,
+          averageCheck: t.checkCount > 0 ? t.netSales / t.checkCount : 0,
+          averageGuestSpend: t.guestCount > 0 ? t.netSales / t.guestCount : 0,
         };
       },
     },
