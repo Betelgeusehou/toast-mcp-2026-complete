@@ -20,7 +20,9 @@ import type { Order, MenuItemSales } from '../types/index.js';
 export function summarizeSales(orders: Order[]) {
   const t = {
     totalSales: 0, grossSales: 0, netSales: 0, taxAmount: 0, tipAmount: 0,
-    discountAmount: 0, serviceChargeAmount: 0, gratuityServiceChargeAmount: 0, serviceFeeAmount: 0,
+    discountAmount: 0, serviceChargeAmount: 0, gratuityServiceChargeAmount: 0,
+    // non-gratuity service charges (e.g. a 3% service fee): the house's income, not staff's
+    serviceFeeAmount: 0,
     voidAmount: 0, refundAmount: 0, guestCount: 0, checkCount: 0,
   };
   for (const order of orders) {
@@ -46,6 +48,7 @@ export function summarizeSales(orders: Order[]) {
         const amt = sc?.chargeAmount || 0;
         t.serviceChargeAmount += amt;
         if (sc?.gratuity) t.gratuityServiceChargeAmount += amt;
+        else t.serviceFeeAmount += amt;
       }
       for (const selection of check.selections || []) {
         if (selection.voided) {
@@ -59,8 +62,6 @@ export function summarizeSales(orders: Order[]) {
     }
   }
   t.discountAmount = t.grossSales - t.netSales;
-  // Non-gratuity service charges (e.g. a 3% service fee) are the house's income; gratuity goes to staff.
-  t.serviceFeeAmount = t.serviceChargeAmount - t.gratuityServiceChargeAmount;
   return t;
 }
 
