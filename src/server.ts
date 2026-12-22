@@ -59,6 +59,17 @@ const WRITE_TOOLS = new Set([
   'toast_create_cash_deposit',
 ]);
 
+/**
+ * Tells clients which tools only read. Clients that run tools unattended (such
+ * as a Home Screen widget refreshing in the background) refuse unmarked tools.
+ * Fails safe: a tool counts as read-only only if its name says so AND it is not
+ * in WRITE_TOOLS. Anything else is marked as a write.
+ */
+export function toolAnnotations(name: string) {
+  const readOnly = /^toast_(get|list|search)_/.test(name) && !WRITE_TOOLS.has(name);
+  return { readOnlyHint: readOnly, destructiveHint: !readOnly };
+}
+
 export class ToastMCPServer {
   private server: Server;
   private client: ToastClient;
@@ -248,6 +259,7 @@ export class ToastMCPServer {
             name: tool.name,
             description: tool.description,
             inputSchema,
+            annotations: toolAnnotations(tool.name),
           };
         }),
       };
